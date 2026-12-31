@@ -3,14 +3,20 @@ package com.zaid.ai
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Bundle
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
+import android.util.Base64
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -24,38 +30,54 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
+import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
@@ -65,6 +87,7 @@ import java.util.UUID
 private val Black = Color(0xFF101010)
 private val Panel = Color(0xFF1D1D1D)
 private val CardDark = Color(0xFF252525)
+private val CodeBg = Color(0xFF0B0B0D)
 private val Gold = Color(0xFFD6AE55)
 private val White = Color(0xFFF5F5F5)
 
@@ -74,6 +97,7 @@ private const val KEY_API_KEY = "api_key"
 private const val KEY_MODEL = "model"
 private const val KEY_ENDPOINT = "endpoint"
 private const val KEY_SYSTEM_PROMPT = "system_prompt"
+private const val KEY_FONT_SCALE = "font_scale"
 private const val KEY_SESSIONS = "chat_sessions_json"
 
 private const val PROVIDER_GEMINI = "gemini"
@@ -84,20 +108,32 @@ private const val DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
 private const val DEFAULT_OPENAI_ENDPOINT = "https://api.openai.com/v1/chat/completions"
 
 private const val DEFAULT_SYSTEM_PROMPT =
-    "أنت زايد (ZAID AI)، مساعد ذكي شخصي. أجب بوضوح واحترافية وباللغة العربية ما لم يطلب المستخدم لغة أخرى."
+    "أنت زايد (ZAID AI)، مساعد ذكي شخصي متكامل. أجب بوضوح واحترافية وباللغة العربية ما لم يطلب المستخدم لغة أخرى."
 
-private const val WELCOME_MESSAGE = "مرحباً! أنا زايد، مساعدك الذكي. كيف أستطيع مساعدتك اليوم؟"
+private const val WELCOME_MESSAGE = "مرحباً! أنا زايد، مساعدك الذكي المتكامل. يمكنك كتابة سؤالك، التحدث بالصوت، أو إرفاق صورة لتحليلها!"
+
+data class AiMode(val id: String, val label: String, val instruction: String)
+
+private val AI_MODES = listOf(
+    AiMode("general", "عام ✨", ""),
+    AiMode("coder", "مبرمج 💻", "أنت خبير برمجة وهندسة برمجيات. قدم أكواداً نظيفة ومشروحة بوضوح مع أمثلة عملية."),
+    AiMode("translator", "مترجم 🌐", "أنت مترجم محترف. ترجم النصوص بدقة وسلاسة مع الحفاظ على المعنى والأسلوب."),
+    AiMode("writer", "كاتب ✍️", "أنت كاتب ومحرر محتوى محترف. اكتب بأسلوب بليغ وجذاب ومنظم."),
+    AiMode("teacher", "معلم 📚", "أنت معلم صبور ومبدع. اشرح المفاهيم المعقدة بأسلوب مبسط مع أمثلة واضحة.")
+)
 
 data class ChatLine(
     val id: String = UUID.randomUUID().toString(),
     val text: String,
-    val fromUser: Boolean
+    val fromUser: Boolean,
+    val imageBase64: String? = null
 )
 
 data class ChatSession(
     val id: String = UUID.randomUUID().toString(),
     val title: String = "محادثة جديدة",
     val messages: List<ChatLine> = listOf(ChatLine(text = WELCOME_MESSAGE, fromUser = false)),
+    val isPinned: Boolean = false,
     val updatedAt: Long = System.currentTimeMillis()
 )
 
@@ -129,6 +165,8 @@ fun ZaidAiApp() {
     var systemPrompt by remember {
         mutableStateOf(prefs.getString(KEY_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT) ?: DEFAULT_SYSTEM_PROMPT)
     }
+    var fontSizeSp by remember { mutableStateOf(prefs.getInt(KEY_FONT_SCALE, 15)) }
+    var selectedMode by remember { mutableStateOf(AI_MODES.first()) }
 
     val sessions = remember {
         mutableStateListOf<ChatSession>().apply {
@@ -142,7 +180,9 @@ fun ZaidAiApp() {
     var showSettings by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
     var input by remember { mutableStateOf("") }
+    var pendingImageBase64 by remember { mutableStateOf<String?>(null) }
     var isLoading by remember { mutableStateOf(false) }
+    var activeJob by remember { mutableStateOf<Job?>(null) }
     var speakingMessageId by remember { mutableStateOf<String?>(null) }
 
     val listState = rememberLazyListState()
@@ -171,7 +211,7 @@ fun ZaidAiApp() {
         }
     }
 
-    // Voice Input launcher (system speech recognizer, no extra permission needed)
+    // Voice Input launcher
     val voiceLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -180,6 +220,22 @@ fun ZaidAiApp() {
             val spokenText = matches?.firstOrNull()?.trim()
             if (!spokenText.isNullOrEmpty()) {
                 input = if (input.isBlank()) spokenText else "$input $spokenText"
+            }
+        }
+    }
+
+    // Image Picker launcher
+    val imagePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                val encoded = encodeImageUriToBase64(context, uri)
+                if (encoded != null) {
+                    pendingImageBase64 = encoded
+                } else {
+                    Toast.makeText(context, "تعذر قراءة الصورة", Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
@@ -202,6 +258,8 @@ fun ZaidAiApp() {
     }
 
     fun startNewSession() {
+        activeJob?.cancel()
+        isLoading = false
         tts.stop()
         speakingMessageId = null
         val created = ChatSession()
@@ -210,42 +268,88 @@ fun ZaidAiApp() {
         persistSessions()
     }
 
+    fun effectiveSystemPrompt(): String {
+        val base = systemPrompt.trim().ifEmpty { DEFAULT_SYSTEM_PROMPT }
+        return if (selectedMode.instruction.isNotEmpty()) "$base\n${selectedMode.instruction}" else base
+    }
+
+    fun streamIntoAiMessage(historyWithUser: List<ChatLine>, titleForSession: String) {
+        val aiMsgId = UUID.randomUUID().toString()
+        val withPlaceholder = historyWithUser + ChatLine(id = aiMsgId, text = "", fromUser = false)
+        updateCurrentMessages(withPlaceholder, titleForSession)
+        isLoading = true
+
+        activeJob = scope.launch {
+            val buffer = StringBuilder()
+            try {
+                streamAiReply(
+                    provider = provider,
+                    apiKey = apiKey.trim(),
+                    model = model.trim(),
+                    endpoint = endpoint.trim(),
+                    systemPrompt = effectiveSystemPrompt(),
+                    history = historyWithUser,
+                    onDelta = { chunk ->
+                        buffer.append(chunk)
+                        val updated = historyWithUser + ChatLine(id = aiMsgId, text = buffer.toString(), fromUser = false)
+                        updateCurrentMessages(updated, titleForSession)
+                    }
+                )
+                if (buffer.isEmpty()) {
+                    val updated = historyWithUser + ChatLine(id = aiMsgId, text = "لم يتم استلام رد من الخادم.", fromUser = false)
+                    updateCurrentMessages(updated, titleForSession)
+                }
+            } catch (_: CancellationException) {
+                if (buffer.isEmpty()) {
+                    val updated = historyWithUser + ChatLine(id = aiMsgId, text = "تم إيقاف التوليد.", fromUser = false)
+                    updateCurrentMessages(updated, titleForSession)
+                }
+            } catch (e: Exception) {
+                val errText = if (buffer.isEmpty()) {
+                    "حدث خطأ في الاتصال: ${e.localizedMessage ?: "يرجى التحقق من الإنترنت والإعدادات"}"
+                } else {
+                    "${buffer}\n\n[توقف الاتصال: ${e.localizedMessage ?: "خطأ"}]"
+                }
+                val updated = historyWithUser + ChatLine(id = aiMsgId, text = errText, fromUser = false)
+                updateCurrentMessages(updated, titleForSession)
+            } finally {
+                isLoading = false
+                activeJob = null
+            }
+        }
+    }
+
     fun sendQuestion(questionText: String) {
         val question = questionText.trim()
-        if (question.isEmpty() || isLoading) return
+        val attachedImage = pendingImageBase64
+        if ((question.isEmpty() && attachedImage == null) || isLoading) return
+
+        val finalQuestion = question.ifEmpty { "صف لي هذه الصورة بالتفصيل." }
 
         if (apiKey.isBlank() && provider == PROVIDER_GEMINI) {
             val updated = currentSession.messages +
-                ChatLine(text = question, fromUser = true) +
+                ChatLine(text = finalQuestion, fromUser = true, imageBase64 = attachedImage) +
                 ChatLine(
                     text = "يرجى إضافة مفتاح API أولاً من زر الإعدادات (⚙) في الأعلى لتفعيل الذكاء الاصطناعي.",
                     fromUser = false
                 )
             updateCurrentMessages(updated)
             input = ""
+            pendingImageBase64 = null
             showSettings = true
             return
         }
 
         val isFirstUserMsg = currentSession.messages.none { it.fromUser }
-        val updatedTitle = if (isFirstUserMsg) question.take(32) else currentSession.title
-        val withUser = currentSession.messages + ChatLine(text = question, fromUser = true)
-        updateCurrentMessages(withUser, updatedTitle)
+        val updatedTitle = if (isFirstUserMsg) finalQuestion.take(32) else currentSession.title
+        val withUser = currentSession.messages + ChatLine(
+            text = finalQuestion,
+            fromUser = true,
+            imageBase64 = attachedImage
+        )
         input = ""
-        isLoading = true
-
-        scope.launch {
-            val reply = requestAiReply(
-                provider = provider,
-                apiKey = apiKey.trim(),
-                model = model.trim(),
-                endpoint = endpoint.trim(),
-                systemPrompt = systemPrompt.trim().ifEmpty { DEFAULT_SYSTEM_PROMPT },
-                history = withUser
-            )
-            updateCurrentMessages(withUser + ChatLine(text = reply, fromUser = false), updatedTitle)
-            isLoading = false
-        }
+        pendingImageBase64 = null
+        streamIntoAiMessage(withUser, updatedTitle)
     }
 
     fun regenerateLast() {
@@ -253,26 +357,12 @@ fun ZaidAiApp() {
         val lastUserIdx = currentSession.messages.indexOfLast { it.fromUser }
         if (lastUserIdx < 0) return
         val trimmedHistory = currentSession.messages.subList(0, lastUserIdx + 1)
-        updateCurrentMessages(trimmedHistory)
-        isLoading = true
-
-        scope.launch {
-            val reply = requestAiReply(
-                provider = provider,
-                apiKey = apiKey.trim(),
-                model = model.trim(),
-                endpoint = endpoint.trim(),
-                systemPrompt = systemPrompt.trim().ifEmpty { DEFAULT_SYSTEM_PROMPT },
-                history = trimmedHistory
-            )
-            updateCurrentMessages(trimmedHistory + ChatLine(text = reply, fromUser = false))
-            isLoading = false
-        }
+        streamIntoAiMessage(trimmedHistory, currentSession.title)
     }
 
-    LaunchedEffect(currentSession.messages.size, isLoading) {
+    LaunchedEffect(currentSession.messages.size, currentSession.messages.lastOrNull()?.text?.length) {
         if (currentSession.messages.isNotEmpty()) {
-            listState.animateScrollToItem(currentSession.messages.size - 1)
+            listState.scrollToItem(currentSession.messages.size - 1)
         }
     }
 
@@ -322,41 +412,82 @@ fun ZaidAiApp() {
 
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     IconButton(
-                        onClick = { showHistory = true },
+                        onClick = {
+                            val transcript = currentSession.messages.joinToString("\n\n") { m ->
+                                (if (m.fromUser) "أنت: " else "زايد: ") + m.text
+                            }
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, transcript)
+                            }
+                            context.startActivity(Intent.createChooser(shareIntent, "مشاركة المحادثة"))
+                        },
                         modifier = Modifier
-                            .size(38.dp)
+                            .size(36.dp)
                             .background(Panel, RoundedCornerShape(10.dp))
                     ) {
-                        Icon(Icons.Default.History, contentDescription = "السجل", tint = White)
+                        Icon(Icons.Default.Share, contentDescription = "مشاركة المحادثة", tint = White, modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(
+                        onClick = { showHistory = true },
+                        modifier = Modifier
+                            .size(36.dp)
+                            .background(Panel, RoundedCornerShape(10.dp))
+                    ) {
+                        Icon(Icons.Default.History, contentDescription = "السجل", tint = White, modifier = Modifier.size(18.dp))
                     }
                     IconButton(
                         onClick = { startNewSession() },
                         modifier = Modifier
-                            .size(38.dp)
+                            .size(36.dp)
                             .background(Panel, RoundedCornerShape(10.dp))
                     ) {
-                        Icon(Icons.Default.Add, contentDescription = "محادثة جديدة", tint = Gold)
+                        Icon(Icons.Default.Add, contentDescription = "محادثة جديدة", tint = Gold, modifier = Modifier.size(20.dp))
                     }
                     IconButton(
                         onClick = { showSettings = true },
                         modifier = Modifier
-                            .size(38.dp)
+                            .size(36.dp)
                             .background(Panel, RoundedCornerShape(10.dp))
                     ) {
-                        Icon(Icons.Default.Settings, contentDescription = "الإعدادات", tint = Gold)
+                        Icon(Icons.Default.Settings, contentDescription = "الإعدادات", tint = Gold, modifier = Modifier.size(18.dp))
                     }
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
 
-            // Quick Prompt Chips when starting a fresh chat
+            // AI Mode Selector Chips
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                AI_MODES.forEach { mode ->
+                    val isSelected = selectedMode.id == mode.id
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = { selectedMode = mode },
+                        label = { Text(mode.label, fontSize = 12.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = Gold.copy(alpha = 0.22f),
+                            selectedLabelColor = Gold,
+                            containerColor = Panel,
+                            labelColor = White.copy(alpha = 0.8f)
+                        )
+                    )
+                }
+            }
+
+            // Quick Prompt Chips on fresh chat
             if (currentSession.messages.size <= 1) {
                 val quickPrompts = listOf(
                     "لخّص لي هذا النص",
                     "اكتب لي رسالة احترافية",
                     "أفكار لمشروع ناجح",
-                    "اشرح لي مفهوماً ببساطة"
+                    "اكتب كود Python بسيط"
                 )
                 Row(
                     modifier = Modifier
@@ -367,11 +498,9 @@ fun ZaidAiApp() {
                 ) {
                     quickPrompts.forEach { prompt ->
                         AssistChip(
-                            onClick = {
-                                input = prompt
-                            },
+                            onClick = { input = prompt },
                             label = { Text(prompt, fontSize = 12.sp, color = White) },
-                            colors = AssistChipDefaults.assistChipColors(containerColor = Panel)
+                            colors = AssistChipDefaults.assistChipColors(containerColor = CardDark)
                         )
                     }
                 }
@@ -386,7 +515,9 @@ fun ZaidAiApp() {
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(currentSession.messages, key = { it.id }) { line ->
-                    val isLastAi = !line.fromUser && line.id == currentSession.messages.lastOrNull()?.id && currentSession.messages.any { it.fromUser }
+                    val isLastAi = !line.fromUser &&
+                        line.id == currentSession.messages.lastOrNull()?.id &&
+                        currentSession.messages.any { it.fromUser }
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalAlignment = if (line.fromUser) Alignment.End else Alignment.Start
@@ -394,18 +525,74 @@ fun ZaidAiApp() {
                         Surface(
                             color = if (line.fromUser) Gold.copy(alpha = .18f) else Panel,
                             shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.widthIn(max = 320.dp)
+                            modifier = Modifier.widthIn(max = 330.dp)
                         ) {
-                            Text(
-                                line.text,
-                                color = White,
-                                modifier = Modifier.padding(13.dp),
-                                fontSize = 15.sp,
-                                lineHeight = 22.sp
-                            )
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                if (!line.imageBase64.isNullOrBlank()) {
+                                    val bmp = remember(line.imageBase64) { decodeBase64Bitmap(line.imageBase64) }
+                                    if (bmp != null) {
+                                        Image(
+                                            bitmap = bmp.asImageBitmap(),
+                                            contentDescription = "صورة مرفقة",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(max = 180.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                        )
+                                        Spacer(Modifier.height(8.dp))
+                                    }
+                                }
+
+                                if (line.text.isEmpty() && isLoading && isLastAi) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            color = Gold,
+                                            strokeWidth = 2.dp
+                                        )
+                                        Text("زايد يفكر...", color = White.copy(alpha = .75f), fontSize = 14.sp)
+                                    }
+                                } else if (line.fromUser) {
+                                    Text(
+                                        line.text,
+                                        color = White,
+                                        fontSize = fontSizeSp.sp,
+                                        lineHeight = (fontSizeSp + 7).sp
+                                    )
+                                } else {
+                                    RichMessageContent(
+                                        text = line.text,
+                                        fontSizeSp = fontSizeSp,
+                                        onCopyCode = { codeText ->
+                                            clipboard.setText(AnnotatedString(codeText))
+                                            Toast.makeText(context, "تم نسخ الكود", Toast.LENGTH_SHORT).show()
+                                        }
+                                    )
+                                }
+                            }
                         }
 
-                        if (!line.fromUser) {
+                        // Action Bar under messages
+                        if (line.fromUser && !isLoading) {
+                            IconButton(
+                                onClick = {
+                                    input = line.text
+                                    pendingImageBase64 = line.imageBase64
+                                },
+                                modifier = Modifier.size(26.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Edit,
+                                    contentDescription = "تعديل وإعادة إرسال",
+                                    tint = White.copy(alpha = .45f),
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        } else if (!line.fromUser && line.text.isNotBlank()) {
                             Row(
                                 modifier = Modifier.padding(top = 4.dp, start = 4.dp),
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -442,7 +629,7 @@ fun ZaidAiApp() {
                                     modifier = Modifier.size(28.dp)
                                 ) {
                                     Icon(
-                                        if (isSpeakingThis) Icons.Default.Stop else Icons.Default.VolumeUp,
+                                        if (isSpeakingThis) Icons.Default.Stop else Icons.AutoMirrored.Filled.VolumeUp,
                                         contentDescription = "استماع",
                                         tint = if (isSpeakingThis) Gold else White.copy(alpha = .6f),
                                         modifier = Modifier.size(16.dp)
@@ -484,42 +671,59 @@ fun ZaidAiApp() {
                         }
                     }
                 }
+            }
 
-                if (isLoading) {
-                    item {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.Start
+            // Attached Image Preview before sending
+            if (pendingImageBase64 != null) {
+                val previewBmp = remember(pendingImageBase64) { decodeBase64Bitmap(pendingImageBase64!!) }
+                if (previewBmp != null) {
+                    Box(
+                        modifier = Modifier
+                            .padding(top = 6.dp)
+                            .size(72.dp)
+                    ) {
+                        Image(
+                            bitmap = previewBmp.asImageBitmap(),
+                            contentDescription = "صورة مختارة",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(10.dp))
+                        )
+                        IconButton(
+                            onClick = { pendingImageBase64 = null },
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .size(22.dp)
+                                .background(Black.copy(alpha = 0.75f), RoundedCornerShape(11.dp))
                         ) {
-                            Surface(color = Panel, shape = RoundedCornerShape(16.dp)) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        color = Gold,
-                                        strokeWidth = 2.dp
-                                    )
-                                    Text("زايد يفكر...", color = White.copy(alpha = .75f), fontSize = 14.sp)
-                                }
-                            }
+                            Icon(Icons.Default.Close, contentDescription = "إزالة", tint = White, modifier = Modifier.size(14.dp))
                         }
                     }
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
 
             // Input Bar
             Row(
                 Modifier
                     .fillMaxWidth()
                     .background(Panel, RoundedCornerShape(18.dp))
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                IconButton(
+                    onClick = {
+                        imagePickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(Icons.Default.Image, contentDescription = "إرفاق صورة", tint = Gold)
+                }
+
                 IconButton(
                     onClick = {
                         val speechIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -531,7 +735,7 @@ fun ZaidAiApp() {
                             Toast.makeText(context, "الإدخال الصوتي غير مدعوم على هذا الجهاز", Toast.LENGTH_SHORT).show()
                         }
                     },
-                    modifier = Modifier.size(38.dp)
+                    modifier = Modifier.size(36.dp)
                 ) {
                     Icon(Icons.Default.Mic, contentDescription = "إدخال صوتي", tint = Gold)
                 }
@@ -546,23 +750,30 @@ fun ZaidAiApp() {
                     cursorBrush = SolidColor(Gold),
                     maxLines = 4,
                     decorationBox = { inner ->
-                        if (input.isEmpty()) Text("اكتب رسالتك أو تحدث...", color = White.copy(alpha = .45f), fontSize = 14.sp)
+                        if (input.isEmpty()) Text("اكتب، تحدث، أو أرفق صورة...", color = White.copy(alpha = .45f), fontSize = 14.sp)
                         inner()
                     }
                 )
 
-                Button(
-                    enabled = !isLoading && input.isNotBlank(),
-                    onClick = { sendQuestion(input) },
-                    colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Black),
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Send,
-                        contentDescription = "إرسال",
-                        modifier = Modifier.size(18.dp)
-                    )
+                if (isLoading) {
+                    Button(
+                        onClick = { activeJob?.cancel() },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB33A3A), contentColor = White),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Icon(Icons.Default.Stop, contentDescription = "إيقاف", modifier = Modifier.size(18.dp))
+                    }
+                } else {
+                    Button(
+                        enabled = input.isNotBlank() || pendingImageBase64 != null,
+                        onClick = { sendQuestion(input) },
+                        colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Black),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "إرسال", modifier = Modifier.size(18.dp))
+                    }
                 }
             }
         }
@@ -575,19 +786,22 @@ fun ZaidAiApp() {
                 initialModel = model,
                 initialEndpoint = endpoint,
                 initialSystemPrompt = systemPrompt,
+                initialFontSizeSp = fontSizeSp,
                 onDismiss = { showSettings = false },
-                onSave = { newProvider, newKey, newModel, newEndpoint, newPrompt ->
+                onSave = { newProvider, newKey, newModel, newEndpoint, newPrompt, newFontSize ->
                     provider = newProvider
                     apiKey = newKey
                     model = newModel
                     endpoint = newEndpoint
                     systemPrompt = newPrompt
+                    fontSizeSp = newFontSize
                     prefs.edit()
                         .putString(KEY_PROVIDER, newProvider)
                         .putString(KEY_API_KEY, newKey)
                         .putString(KEY_MODEL, newModel)
                         .putString(KEY_ENDPOINT, newEndpoint)
                         .putString(KEY_SYSTEM_PROMPT, newPrompt)
+                        .putInt(KEY_FONT_SCALE, newFontSize)
                         .apply()
                     showSettings = false
                     Toast.makeText(context, "تم حفظ الإعدادات", Toast.LENGTH_SHORT).show()
@@ -595,12 +809,14 @@ fun ZaidAiApp() {
             )
         }
 
-        // History Dialog
+        // History Dialog with Search & Pin
         if (showHistory) {
             HistoryDialog(
                 sessions = sessions,
                 currentSessionId = currentSession.id,
                 onSelect = { selected ->
+                    activeJob?.cancel()
+                    isLoading = false
                     tts.stop()
                     speakingMessageId = null
                     currentSessionId = selected.id
@@ -610,18 +826,148 @@ fun ZaidAiApp() {
                     startNewSession()
                     showHistory = false
                 },
+                onTogglePin = { target ->
+                    val idx = sessions.indexOfFirst { it.id == target.id }
+                    if (idx >= 0) {
+                        sessions[idx] = sessions[idx].copy(isPinned = !sessions[idx].isPinned)
+                        persistSessions()
+                    }
+                },
                 onDelete = { target ->
                     sessions.removeAll { it.id == target.id }
-                    if (sessions.isEmpty()) {
-                        sessions.add(ChatSession())
-                    }
-                    if (currentSessionId == target.id) {
-                        currentSessionId = sessions.first().id
-                    }
+                    if (sessions.isEmpty()) sessions.add(ChatSession())
+                    if (currentSessionId == target.id) currentSessionId = sessions.first().id
                     persistSessions()
                 },
                 onDismiss = { showHistory = false }
             )
+        }
+    }
+}
+
+@Composable
+private fun RichMessageContent(
+    text: String,
+    fontSizeSp: Int,
+    onCopyCode: (String) -> Unit
+) {
+    val segments = remember(text) { splitMarkdownSegments(text) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        segments.forEach { seg ->
+            if (seg.isCode) {
+                Surface(
+                    color = CodeBg,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                seg.language.ifEmpty { "code" },
+                                color = Gold,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                "نسخ الكود",
+                                color = Gold,
+                                fontSize = 11.sp,
+                                modifier = Modifier
+                                    .clickable { onCopyCode(seg.content) }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = seg.content,
+                            color = Color(0xFFE6EDF3),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 13.sp,
+                            modifier = Modifier.horizontalScroll(rememberScrollState())
+                        )
+                    }
+                }
+            } else {
+                Text(
+                    text = formatInlineMarkdown(seg.content, fontSizeSp),
+                    color = White,
+                    fontSize = fontSizeSp.sp,
+                    lineHeight = (fontSizeSp + 7).sp
+                )
+            }
+        }
+    }
+}
+
+private data class MessageSegment(val content: String, val isCode: Boolean, val language: String = "")
+
+private fun splitMarkdownSegments(text: String): List<MessageSegment> {
+    val result = mutableListOf<MessageSegment>()
+    val regex = Regex("```([a-zA-Z0-9_+-]*)\\n([\\s\\S]*?)```")
+    var lastIndex = 0
+    for (match in regex.findAll(text)) {
+        if (match.range.first > lastIndex) {
+            val plain = text.substring(lastIndex, match.range.first).trim()
+            if (plain.isNotEmpty()) result.add(MessageSegment(plain, isCode = false))
+        }
+        val lang = match.groupValues[1].trim()
+        val code = match.groupValues[2].trimEnd()
+        result.add(MessageSegment(code, isCode = true, language = lang))
+        lastIndex = match.range.last + 1
+    }
+    if (lastIndex < text.length) {
+        val tail = text.substring(lastIndex).trim()
+        if (tail.isNotEmpty()) result.add(MessageSegment(tail, isCode = false))
+    }
+    if (result.isEmpty()) result.add(MessageSegment(text, isCode = false))
+    return result
+}
+
+private fun formatInlineMarkdown(input: String, baseSize: Int): AnnotatedString {
+    return buildAnnotatedString {
+        val lines = input.lines()
+        lines.forEachIndexed { idx, rawLine ->
+            var line = rawLine
+            val isHeading = line.startsWith("### ") || line.startsWith("## ") || line.startsWith("# ")
+            if (isHeading) {
+                line = line.replaceFirst(Regex("^#{1,3}\\s+"), "")
+            } else if (line.startsWith("- ") || line.startsWith("* ")) {
+                line = "• " + line.substring(2)
+            }
+
+            val boldRegex = Regex("\\*\\*(.+?)\\*\\*")
+            var cursor = 0
+            for (m in boldRegex.findAll(line)) {
+                if (m.range.first > cursor) {
+                    val part = line.substring(cursor, m.range.first)
+                    if (isHeading) {
+                        withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = Gold, fontSize = (baseSize + 2).sp)) {
+                            append(part)
+                        }
+                    } else {
+                        append(part)
+                    }
+                }
+                withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = if (isHeading) Gold else White)) {
+                    append(m.groupValues[1])
+                }
+                cursor = m.range.last + 1
+            }
+            if (cursor < line.length) {
+                val tail = line.substring(cursor)
+                if (isHeading) {
+                    withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = Gold, fontSize = (baseSize + 2).sp)) {
+                        append(tail)
+                    }
+                } else {
+                    append(tail)
+                }
+            }
+            if (idx < lines.lastIndex) append("\n")
         }
     }
 }
@@ -632,9 +978,22 @@ private fun HistoryDialog(
     currentSessionId: String,
     onSelect: (ChatSession) -> Unit,
     onNewChat: () -> Unit,
+    onTogglePin: (ChatSession) -> Unit,
     onDelete: (ChatSession) -> Unit,
     onDismiss: () -> Unit
 ) {
+    var searchQuery by remember { mutableStateOf("") }
+    val filtered = remember(sessions.toList(), searchQuery) {
+        val q = searchQuery.trim()
+        sessions
+            .filter { s ->
+                q.isEmpty() ||
+                    s.title.contains(q, ignoreCase = true) ||
+                    s.messages.any { it.text.contains(q, ignoreCase = true) }
+            }
+            .sortedWith(compareByDescending<ChatSession> { it.isPinned }.thenByDescending { it.updatedAt })
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Panel,
@@ -653,50 +1012,72 @@ private fun HistoryDialog(
             }
         },
         text = {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 320.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(sessions, key = { it.id }) { session ->
-                    val isSelected = session.id == currentSessionId
-                    Surface(
-                        color = if (isSelected) Gold.copy(alpha = .18f) else CardDark,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onSelect(session) }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("ابحث في المحادثات...", fontSize = 13.sp) },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = Gold) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 300.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(filtered, key = { it.id }) { session ->
+                        val isSelected = session.id == currentSessionId
+                        Surface(
+                            color = if (isSelected) Gold.copy(alpha = .18f) else CardDark,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelect(session) }
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    session.title,
-                                    color = if (isSelected) Gold else White,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    "${session.messages.size} رسائل",
-                                    color = White.copy(alpha = .55f),
-                                    fontSize = 11.sp
-                                )
-                            }
-                            IconButton(
-                                onClick = { onDelete(session) },
-                                modifier = Modifier.size(32.dp)
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Icon(
-                                    Icons.Default.Delete,
-                                    contentDescription = "حذف",
-                                    tint = White.copy(alpha = .6f),
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        session.title,
+                                        color = if (isSelected) Gold else White,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        "${session.messages.size} رسائل",
+                                        color = White.copy(alpha = .55f),
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onTogglePin(session) },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.PushPin,
+                                        contentDescription = "تثبيت",
+                                        tint = if (session.isPinned) Gold else White.copy(alpha = .35f),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onDelete(session) },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Delete,
+                                        contentDescription = "حذف",
+                                        tint = White.copy(alpha = .6f),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -718,14 +1099,16 @@ private fun SettingsDialog(
     initialModel: String,
     initialEndpoint: String,
     initialSystemPrompt: String,
+    initialFontSizeSp: Int,
     onDismiss: () -> Unit,
-    onSave: (String, String, String, String, String) -> Unit
+    onSave: (String, String, String, String, String, Int) -> Unit
 ) {
     var selectedProvider by remember { mutableStateOf(initialProvider) }
     var keyInput by remember { mutableStateOf(initialApiKey) }
     var modelInput by remember { mutableStateOf(initialModel) }
     var endpointInput by remember { mutableStateOf(initialEndpoint) }
     var promptInput by remember { mutableStateOf(initialSystemPrompt) }
+    var fontSize by remember { mutableStateOf(initialFontSizeSp) }
     var showKey by remember { mutableStateOf(false) }
 
     AlertDialog(
@@ -802,6 +1185,17 @@ private fun SettingsDialog(
                     maxLines = 3,
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                Text("حجم خط المحادثة:", fontSize = 13.sp, color = White.copy(alpha = .8f))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(13 to "صغير", 15 to "متوسط", 18 to "كبير").forEach { (sz, label) ->
+                        FilterChip(
+                            selected = fontSize == sz,
+                            onClick = { fontSize = sz },
+                            label = { Text(label) }
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
@@ -812,7 +1206,7 @@ private fun SettingsDialog(
                     }
                     val cleanEndpoint = endpointInput.trim().ifEmpty { DEFAULT_OPENAI_ENDPOINT }
                     val cleanPrompt = promptInput.trim().ifEmpty { DEFAULT_SYSTEM_PROMPT }
-                    onSave(selectedProvider, keyInput.trim(), cleanModel, cleanEndpoint, cleanPrompt)
+                    onSave(selectedProvider, keyInput.trim(), cleanModel, cleanEndpoint, cleanPrompt, fontSize)
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Black)
             ) {
@@ -827,6 +1221,34 @@ private fun SettingsDialog(
     )
 }
 
+private suspend fun encodeImageUriToBase64(context: Context, uri: Uri): String? = withContext(Dispatchers.IO) {
+    runCatching {
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            val original = BitmapFactory.decodeStream(stream) ?: return@withContext null
+            val maxDim = 1024
+            val ratio = minOf(maxDim.toFloat() / original.width, maxDim.toFloat() / original.height, 1f)
+            val scaled = if (ratio < 1f) {
+                Bitmap.createScaledBitmap(
+                    original,
+                    (original.width * ratio).toInt().coerceAtLeast(1),
+                    (original.height * ratio).toInt().coerceAtLeast(1),
+                    true
+                )
+            } else original
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 80, out)
+            Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        }
+    }.getOrNull()
+}
+
+private fun decodeBase64Bitmap(base64: String): Bitmap? {
+    return runCatching {
+        val bytes = Base64.decode(base64, Base64.DEFAULT)
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    }.getOrNull()
+}
+
 private fun loadSessions(rawJson: String?): List<ChatSession> {
     if (rawJson.isNullOrBlank()) return emptyList()
     return runCatching {
@@ -838,11 +1260,13 @@ private fun loadSessions(rawJson: String?): List<ChatSession> {
                 val msgs = buildList {
                     for (j in 0 until msgArr.length()) {
                         val m = msgArr.getJSONObject(j)
+                        val img = m.optString("imageBase64", "").ifBlank { null }
                         add(
                             ChatLine(
                                 id = m.optString("id", UUID.randomUUID().toString()),
                                 text = m.optString("text", ""),
-                                fromUser = m.optBoolean("fromUser", false)
+                                fromUser = m.optBoolean("fromUser", false),
+                                imageBase64 = img
                             )
                         )
                     }
@@ -853,6 +1277,7 @@ private fun loadSessions(rawJson: String?): List<ChatSession> {
                             id = obj.optString("id", UUID.randomUUID().toString()),
                             title = obj.optString("title", "محادثة"),
                             messages = msgs,
+                            isPinned = obj.optBoolean("isPinned", false),
                             updatedAt = obj.optLong("updatedAt", System.currentTimeMillis())
                         )
                     )
@@ -867,17 +1292,20 @@ private fun saveSessionsJson(sessions: List<ChatSession>): String {
     sessions.take(30).forEach { session ->
         val msgArr = JSONArray()
         session.messages.takeLast(60).forEach { msg ->
-            msgArr.put(
-                JSONObject()
-                    .put("id", msg.id)
-                    .put("text", msg.text)
-                    .put("fromUser", msg.fromUser)
-            )
+            val obj = JSONObject()
+                .put("id", msg.id)
+                .put("text", msg.text)
+                .put("fromUser", msg.fromUser)
+            if (!msg.imageBase64.isNullOrBlank()) {
+                obj.put("imageBase64", msg.imageBase64)
+            }
+            msgArr.put(obj)
         }
         arr.put(
             JSONObject()
                 .put("id", session.id)
                 .put("title", session.title)
+                .put("isPinned", session.isPinned)
                 .put("updatedAt", session.updatedAt)
                 .put("messages", msgArr)
         )
@@ -885,50 +1313,62 @@ private fun saveSessionsJson(sessions: List<ChatSession>): String {
     return arr.toString()
 }
 
-private suspend fun requestAiReply(
+private suspend fun streamAiReply(
     provider: String,
     apiKey: String,
     model: String,
     endpoint: String,
     systemPrompt: String,
-    history: List<ChatLine>
-): String = withContext(Dispatchers.IO) {
-    try {
-        if (provider == PROVIDER_GEMINI) {
-            callGemini(apiKey, model.ifEmpty { DEFAULT_GEMINI_MODEL }, systemPrompt, history)
-        } else {
-            callOpenAiCompatible(
-                apiKey = apiKey,
-                model = model.ifEmpty { DEFAULT_OPENAI_MODEL },
-                endpoint = endpoint.ifEmpty { DEFAULT_OPENAI_ENDPOINT },
-                systemPrompt = systemPrompt,
-                history = history
-            )
-        }
-    } catch (e: Exception) {
-        "حدث خطأ في الاتصال: ${e.localizedMessage ?: "يرجى التحقق من الإنترنت والإعدادات"}"
+    history: List<ChatLine>,
+    onDelta: suspend (String) -> Unit
+) {
+    if (provider == PROVIDER_GEMINI) {
+        streamGemini(apiKey, model.ifEmpty { DEFAULT_GEMINI_MODEL }, systemPrompt, history, onDelta)
+    } else {
+        streamOpenAiCompatible(
+            apiKey = apiKey,
+            model = model.ifEmpty { DEFAULT_OPENAI_MODEL },
+            endpoint = endpoint.ifEmpty { DEFAULT_OPENAI_ENDPOINT },
+            systemPrompt = systemPrompt,
+            history = history,
+            onDelta = onDelta
+        )
     }
 }
 
-private fun callGemini(
+private suspend fun streamGemini(
     apiKey: String,
     model: String,
     systemPrompt: String,
-    history: List<ChatLine>
-): String {
-    val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey")
-    val conn = (url.openConnection() as HttpURLConnection).apply {
-        requestMethod = "POST"
-        setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-        connectTimeout = 20000
-        readTimeout = 45000
-        doOutput = true
+    history: List<ChatLine>,
+    onDelta: suspend (String) -> Unit
+) {
+    val conn = withContext(Dispatchers.IO) {
+        val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:streamGenerateContent?alt=sse&key=$apiKey")
+        (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            connectTimeout = 20000
+            readTimeout = 60000
+            doOutput = true
+        }
     }
 
     val contents = JSONArray()
     history.takeLast(16).forEach { line ->
         val role = if (line.fromUser) "user" else "model"
-        val parts = JSONArray().put(JSONObject().put("text", line.text))
+        val parts = JSONArray()
+        if (!line.imageBase64.isNullOrBlank()) {
+            parts.put(
+                JSONObject().put(
+                    "inline_data",
+                    JSONObject()
+                        .put("mime_type", "image/jpeg")
+                        .put("data", line.imageBase64)
+                )
+            )
+        }
+        parts.put(JSONObject().put("text", line.text))
         contents.put(JSONObject().put("role", role).put("parts", parts))
     }
 
@@ -936,79 +1376,136 @@ private fun callGemini(
         .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
         .put("contents", contents)
 
-    OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body.toString()) }
+    try {
+        val code = withContext(Dispatchers.IO) {
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body.toString()) }
+            conn.responseCode
+        }
 
-    val code = conn.responseCode
-    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-    val responseText = stream?.bufferedReader(Charsets.UTF_8)?.use(BufferedReader::readText).orEmpty()
+        if (code !in 200..299) {
+            val errText = withContext(Dispatchers.IO) {
+                conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use(BufferedReader::readText).orEmpty()
+            }
+            val errMsg = runCatching {
+                JSONObject(errText).optJSONObject("error")?.optString("message")
+            }.getOrNull()
+            onDelta("تعذر الحصول على رد (HTTP $code): ${errMsg ?: errText.take(180)}")
+            return
+        }
 
-    if (code !in 200..299) {
-        val errMsg = runCatching {
-            JSONObject(responseText).optJSONObject("error")?.optString("message")
-        }.getOrNull()
-        return "تعذر الحصول على رد (HTTP $code): ${errMsg ?: responseText.take(180)}"
+        val reader = withContext(Dispatchers.IO) {
+            BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8))
+        }
+        while (true) {
+            val line = withContext(Dispatchers.IO) { reader.readLine() } ?: break
+            if (!line.startsWith("data:")) continue
+            val payload = line.removePrefix("data:").trim()
+            if (payload.isEmpty() || payload == "[DONE]") continue
+            val chunk = runCatching {
+                val json = JSONObject(payload)
+                val parts = json.optJSONArray("candidates")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("content")
+                    ?.optJSONArray("parts")
+                buildString {
+                    if (parts != null) {
+                        for (i in 0 until parts.length()) {
+                            append(parts.optJSONObject(i)?.optString("text").orEmpty())
+                        }
+                    }
+                }
+            }.getOrNull()
+            if (!chunk.isNullOrEmpty()) {
+                onDelta(chunk)
+            }
+        }
+    } finally {
+        withContext(Dispatchers.IO) { conn.disconnect() }
     }
-
-    val json = JSONObject(responseText)
-    val text = json.optJSONArray("candidates")
-        ?.optJSONObject(0)
-        ?.optJSONObject("content")
-        ?.optJSONArray("parts")
-        ?.optJSONObject(0)
-        ?.optString("text")
-    return text?.takeIf { it.isNotBlank() } ?: "لم يتم استلام نص من Gemini."
 }
 
-private fun callOpenAiCompatible(
+private suspend fun streamOpenAiCompatible(
     apiKey: String,
     model: String,
     endpoint: String,
     systemPrompt: String,
-    history: List<ChatLine>
-): String {
-    val url = URL(endpoint)
-    val conn = (url.openConnection() as HttpURLConnection).apply {
-        requestMethod = "POST"
-        setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-        if (apiKey.isNotBlank()) {
-            setRequestProperty("Authorization", "Bearer $apiKey")
+    history: List<ChatLine>,
+    onDelta: suspend (String) -> Unit
+) {
+    val conn = withContext(Dispatchers.IO) {
+        val url = URL(endpoint)
+        (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            if (apiKey.isNotBlank()) {
+                setRequestProperty("Authorization", "Bearer $apiKey")
+            }
+            connectTimeout = 20000
+            readTimeout = 60000
+            doOutput = true
         }
-        connectTimeout = 20000
-        readTimeout = 45000
-        doOutput = true
     }
 
     val messagesArray = JSONArray()
         .put(JSONObject().put("role", "system").put("content", systemPrompt))
     history.takeLast(16).forEach { line ->
-        messagesArray.put(
-            JSONObject()
-                .put("role", if (line.fromUser) "user" else "assistant")
-                .put("content", line.text)
-        )
+        val role = if (line.fromUser) "user" else "assistant"
+        if (!line.imageBase64.isNullOrBlank() && line.fromUser) {
+            val contentArr = JSONArray()
+                .put(JSONObject().put("type", "text").put("text", line.text))
+                .put(
+                    JSONObject()
+                        .put("type", "image_url")
+                        .put("image_url", JSONObject().put("url", "data:image/jpeg;base64,${line.imageBase64}"))
+                )
+            messagesArray.put(JSONObject().put("role", role).put("content", contentArr))
+        } else {
+            messagesArray.put(JSONObject().put("role", role).put("content", line.text))
+        }
     }
 
     val body = JSONObject()
         .put("model", model)
+        .put("stream", true)
         .put("messages", messagesArray)
 
-    OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body.toString()) }
+    try {
+        val code = withContext(Dispatchers.IO) {
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body.toString()) }
+            conn.responseCode
+        }
 
-    val code = conn.responseCode
-    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-    val responseText = stream?.bufferedReader(Charsets.UTF_8)?.use(BufferedReader::readText).orEmpty()
+        if (code !in 200..299) {
+            val errText = withContext(Dispatchers.IO) {
+                conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use(BufferedReader::readText).orEmpty()
+            }
+            val errMsg = runCatching {
+                JSONObject(errText).optJSONObject("error")?.optString("message")
+            }.getOrNull()
+            onDelta("تعذر الحصول على رد (HTTP $code): ${errMsg ?: errText.take(180)}")
+            return
+        }
 
-    if (code !in 200..299) {
-        val errMsg = runCatching {
-            JSONObject(responseText).optJSONObject("error")?.optString("message")
-        }.getOrNull()
-        return "تعذر الحصول على رد (HTTP $code): ${errMsg ?: responseText.take(180)}"
+        val reader = withContext(Dispatchers.IO) {
+            BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8))
+        }
+        while (true) {
+            val line = withContext(Dispatchers.IO) { reader.readLine() } ?: break
+            if (!line.startsWith("data:")) continue
+            val payload = line.removePrefix("data:").trim()
+            if (payload.isEmpty() || payload == "[DONE]") continue
+            val chunk = runCatching {
+                val json = JSONObject(payload)
+                json.optJSONArray("choices")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("delta")
+                    ?.optString("content")
+            }.getOrNull()
+            if (!chunk.isNullOrEmpty()) {
+                onDelta(chunk)
+            }
+        }
+    } finally {
+        withContext(Dispatchers.IO) { conn.disconnect() }
     }
-
-    val json = JSONObject(responseText)
-    val text = json.optJSONArray("choices")
-        ?.optJSONObject(0)
-        ?.optJSONObject("message")
-        ?.optString("content")
-    return text?.takeIf { it.isNotBlank() } ?: "لم يتم استلام نص من الخادم."
 }
