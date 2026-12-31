@@ -1,27 +1,53 @@
 package com.zaid.ai
 
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
+import android.speech.RecognizerIntent
+import android.speech.tts.TextToSpeech
+import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -33,9 +59,12 @@ import java.io.BufferedReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
+import java.util.UUID
 
 private val Black = Color(0xFF101010)
 private val Panel = Color(0xFF1D1D1D)
+private val CardDark = Color(0xFF252525)
 private val Gold = Color(0xFFD6AE55)
 private val White = Color(0xFFF5F5F5)
 
@@ -44,18 +73,33 @@ private const val KEY_PROVIDER = "provider"
 private const val KEY_API_KEY = "api_key"
 private const val KEY_MODEL = "model"
 private const val KEY_ENDPOINT = "endpoint"
+private const val KEY_SYSTEM_PROMPT = "system_prompt"
+private const val KEY_SESSIONS = "chat_sessions_json"
 
 private const val PROVIDER_GEMINI = "gemini"
 private const val PROVIDER_OPENAI = "openai"
 
-private const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+private const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 private const val DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
 private const val DEFAULT_OPENAI_ENDPOINT = "https://api.openai.com/v1/chat/completions"
 
-private const val SYSTEM_PROMPT =
+private const val DEFAULT_SYSTEM_PROMPT =
     "أنت زايد (ZAID AI)، مساعد ذكي شخصي. أجب بوضوح واحترافية وباللغة العربية ما لم يطلب المستخدم لغة أخرى."
 
-data class ChatLine(val text: String, val fromUser: Boolean)
+private const val WELCOME_MESSAGE = "مرحباً! أنا زايد، مساعدك الذكي. كيف أستطيع مساعدتك اليوم؟"
+
+data class ChatLine(
+    val id: String = UUID.randomUUID().toString(),
+    val text: String,
+    val fromUser: Boolean
+)
+
+data class ChatSession(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String = "محادثة جديدة",
+    val messages: List<ChatLine> = listOf(ChatLine(text = WELCOME_MESSAGE, fromUser = false)),
+    val updatedAt: Long = System.currentTimeMillis()
+)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -67,36 +111,168 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun ZaidAiApp() {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val prefs = remember { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
 
     var provider by remember { mutableStateOf(prefs.getString(KEY_PROVIDER, PROVIDER_GEMINI) ?: PROVIDER_GEMINI) }
     var apiKey by remember { mutableStateOf(prefs.getString(KEY_API_KEY, "") ?: "") }
     var model by remember {
         mutableStateOf(
-            prefs.getString(KEY_MODEL, DEFAULT_GEMINI_MODEL) ?: DEFAULT_GEMINI_MODEL
+            prefs.getString(KEY_MODEL, DEFAULT_GEMINI_MODEL)?.let {
+                if (it == "gemini-2.5-flash") DEFAULT_GEMINI_MODEL else it
+            } ?: DEFAULT_GEMINI_MODEL
         )
     }
     var endpoint by remember {
-        mutableStateOf(
-            prefs.getString(KEY_ENDPOINT, DEFAULT_OPENAI_ENDPOINT) ?: DEFAULT_OPENAI_ENDPOINT
-        )
+        mutableStateOf(prefs.getString(KEY_ENDPOINT, DEFAULT_OPENAI_ENDPOINT) ?: DEFAULT_OPENAI_ENDPOINT)
     }
+    var systemPrompt by remember {
+        mutableStateOf(prefs.getString(KEY_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT) ?: DEFAULT_SYSTEM_PROMPT)
+    }
+
+    val sessions = remember {
+        mutableStateListOf<ChatSession>().apply {
+            val loaded = loadSessions(prefs.getString(KEY_SESSIONS, null))
+            if (loaded.isEmpty()) add(ChatSession()) else addAll(loaded)
+        }
+    }
+    var currentSessionId by remember { mutableStateOf(sessions.first().id) }
+    val currentSession = sessions.find { it.id == currentSessionId } ?: sessions.first()
 
     var showSettings by remember { mutableStateOf(false) }
+    var showHistory by remember { mutableStateOf(false) }
     var input by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
+    var speakingMessageId by remember { mutableStateOf<String?>(null) }
 
-    val messages = remember {
-        mutableStateListOf(
-            ChatLine("مرحباً! أنا زايد، مساعدك الذكي. كيف أستطيع مساعدتك؟", false)
-        )
-    }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(messages.size, isLoading) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.size - 1)
+    // Text-to-Speech setup
+    var ttsReady by remember { mutableStateOf(false) }
+    val tts = remember {
+        var engine: TextToSpeech? = null
+        engine = TextToSpeech(context) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                val res = engine?.setLanguage(Locale("ar"))
+                ttsReady = res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
+                if (!ttsReady) {
+                    engine?.setLanguage(Locale.getDefault())
+                    ttsReady = true
+                }
+            }
+        }
+        engine
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            tts.stop()
+            tts.shutdown()
+        }
+    }
+
+    // Voice Input launcher (system speech recognizer, no extra permission needed)
+    val voiceLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            val spokenText = matches?.firstOrNull()?.trim()
+            if (!spokenText.isNullOrEmpty()) {
+                input = if (input.isBlank()) spokenText else "$input $spokenText"
+            }
+        }
+    }
+
+    fun persistSessions() {
+        prefs.edit().putString(KEY_SESSIONS, saveSessionsJson(sessions)).apply()
+    }
+
+    fun updateCurrentMessages(newMessages: List<ChatLine>, newTitle: String? = null) {
+        val idx = sessions.indexOfFirst { it.id == currentSession.id }
+        if (idx >= 0) {
+            val old = sessions[idx]
+            sessions[idx] = old.copy(
+                title = newTitle ?: old.title,
+                messages = newMessages,
+                updatedAt = System.currentTimeMillis()
+            )
+            persistSessions()
+        }
+    }
+
+    fun startNewSession() {
+        tts.stop()
+        speakingMessageId = null
+        val created = ChatSession()
+        sessions.add(0, created)
+        currentSessionId = created.id
+        persistSessions()
+    }
+
+    fun sendQuestion(questionText: String) {
+        val question = questionText.trim()
+        if (question.isEmpty() || isLoading) return
+
+        if (apiKey.isBlank() && provider == PROVIDER_GEMINI) {
+            val updated = currentSession.messages +
+                ChatLine(text = question, fromUser = true) +
+                ChatLine(
+                    text = "يرجى إضافة مفتاح API أولاً من زر الإعدادات (⚙) في الأعلى لتفعيل الذكاء الاصطناعي.",
+                    fromUser = false
+                )
+            updateCurrentMessages(updated)
+            input = ""
+            showSettings = true
+            return
+        }
+
+        val isFirstUserMsg = currentSession.messages.none { it.fromUser }
+        val updatedTitle = if (isFirstUserMsg) question.take(32) else currentSession.title
+        val withUser = currentSession.messages + ChatLine(text = question, fromUser = true)
+        updateCurrentMessages(withUser, updatedTitle)
+        input = ""
+        isLoading = true
+
+        scope.launch {
+            val reply = requestAiReply(
+                provider = provider,
+                apiKey = apiKey.trim(),
+                model = model.trim(),
+                endpoint = endpoint.trim(),
+                systemPrompt = systemPrompt.trim().ifEmpty { DEFAULT_SYSTEM_PROMPT },
+                history = withUser
+            )
+            updateCurrentMessages(withUser + ChatLine(text = reply, fromUser = false), updatedTitle)
+            isLoading = false
+        }
+    }
+
+    fun regenerateLast() {
+        if (isLoading) return
+        val lastUserIdx = currentSession.messages.indexOfLast { it.fromUser }
+        if (lastUserIdx < 0) return
+        val trimmedHistory = currentSession.messages.subList(0, lastUserIdx + 1)
+        updateCurrentMessages(trimmedHistory)
+        isLoading = true
+
+        scope.launch {
+            val reply = requestAiReply(
+                provider = provider,
+                apiKey = apiKey.trim(),
+                model = model.trim(),
+                endpoint = endpoint.trim(),
+                systemPrompt = systemPrompt.trim().ifEmpty { DEFAULT_SYSTEM_PROMPT },
+                history = trimmedHistory
+            )
+            updateCurrentMessages(trimmedHistory + ChatLine(text = reply, fromUser = false))
+            isLoading = false
+        }
+    }
+
+    LaunchedEffect(currentSession.messages.size, isLoading) {
+        if (currentSession.messages.isNotEmpty()) {
+            listState.animateScrollToItem(currentSession.messages.size - 1)
         }
     }
 
@@ -113,8 +289,11 @@ fun ZaidAiApp() {
             Modifier
                 .fillMaxSize()
                 .background(Black)
-                .padding(16.dp)
+                .systemBarsPadding()
+                .imePadding()
+                .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
+            // Top Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -123,50 +302,82 @@ fun ZaidAiApp() {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         Modifier
-                            .size(48.dp)
-                            .background(Gold, RoundedCornerShape(14.dp)),
+                            .size(44.dp)
+                            .background(Gold, RoundedCornerShape(12.dp)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("Z", color = Black, fontSize = 28.sp, fontWeight = FontWeight.Black)
+                        Text("Z", color = Black, fontSize = 25.sp, fontWeight = FontWeight.Black)
                     }
-                    Spacer(Modifier.width(12.dp))
+                    Spacer(Modifier.width(10.dp))
                     Column {
-                        Text("ZAID AI", color = Gold, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                        Text("ZAID AI", color = Gold, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                         Text(
-                            if (apiKey.isNotBlank()) "متصل (${if (provider == PROVIDER_GEMINI) "Gemini" else "OpenAI"})"
-                            else "مساعدك الذكي الشخصي",
+                            if (apiKey.isNotBlank()) "متصل • ${if (provider == PROVIDER_GEMINI) "Gemini" else "OpenAI"}"
+                            else "اضغط ⚙ لإدخال المفتاح",
                             color = White.copy(alpha = .7f),
-                            fontSize = 12.sp
+                            fontSize = 11.sp
                         )
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            messages.clear()
-                            messages.add(ChatLine("مرحباً! أنا زايد، مساعدك الذكي. كيف أستطيع مساعدتك؟", false))
-                        },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        shape = RoundedCornerShape(10.dp)
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    IconButton(
+                        onClick = { showHistory = true },
+                        modifier = Modifier
+                            .size(38.dp)
+                            .background(Panel, RoundedCornerShape(10.dp))
                     ) {
-                        Text("مسح", color = White.copy(alpha = .8f), fontSize = 12.sp)
+                        Icon(Icons.Default.History, contentDescription = "السجل", tint = White)
                     }
-                    Button(
-                        onClick = { showSettings = true },
-                        colors = ButtonDefaults.buttonColors(containerColor = Panel, contentColor = Gold),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        shape = RoundedCornerShape(10.dp)
+                    IconButton(
+                        onClick = { startNewSession() },
+                        modifier = Modifier
+                            .size(38.dp)
+                            .background(Panel, RoundedCornerShape(10.dp))
                     ) {
-                        Text("الإعدادات ⚙", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Icon(Icons.Default.Add, contentDescription = "محادثة جديدة", tint = Gold)
+                    }
+                    IconButton(
+                        onClick = { showSettings = true },
+                        modifier = Modifier
+                            .size(38.dp)
+                            .background(Panel, RoundedCornerShape(10.dp))
+                    ) {
+                        Icon(Icons.Default.Settings, contentDescription = "الإعدادات", tint = Gold)
                     }
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
-            Text("أهلاً بك 👋", color = White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            Text("تحدث مع زايد أو اكتب سؤالك", color = White.copy(alpha = .65f), fontSize = 13.sp)
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
 
+            // Quick Prompt Chips when starting a fresh chat
+            if (currentSession.messages.size <= 1) {
+                val quickPrompts = listOf(
+                    "لخّص لي هذا النص",
+                    "اكتب لي رسالة احترافية",
+                    "أفكار لمشروع ناجح",
+                    "اشرح لي مفهوماً ببساطة"
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    quickPrompts.forEach { prompt ->
+                        AssistChip(
+                            onClick = {
+                                input = prompt
+                            },
+                            label = { Text(prompt, fontSize = 12.sp, color = White) },
+                            colors = AssistChipDefaults.assistChipColors(containerColor = Panel)
+                        )
+                    }
+                }
+            }
+
+            // Messages List
             LazyColumn(
                 state = listState,
                 modifier = Modifier
@@ -174,35 +385,113 @@ fun ZaidAiApp() {
                     .fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(messages) { line ->
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = if (line.fromUser) Arrangement.End else Arrangement.Start
+                items(currentSession.messages, key = { it.id }) { line ->
+                    val isLastAi = !line.fromUser && line.id == currentSession.messages.lastOrNull()?.id && currentSession.messages.any { it.fromUser }
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = if (line.fromUser) Alignment.End else Alignment.Start
                     ) {
                         Surface(
                             color = if (line.fromUser) Gold.copy(alpha = .18f) else Panel,
                             shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.widthIn(max = 310.dp)
+                            modifier = Modifier.widthIn(max = 320.dp)
                         ) {
                             Text(
                                 line.text,
                                 color = White,
                                 modifier = Modifier.padding(13.dp),
-                                fontSize = 15.sp
+                                fontSize = 15.sp,
+                                lineHeight = 22.sp
                             )
+                        }
+
+                        if (!line.fromUser) {
+                            Row(
+                                modifier = Modifier.padding(top = 4.dp, start = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(line.text))
+                                        Toast.makeText(context, "تم نسخ الرد", Toast.LENGTH_SHORT).show()
+                                    },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.ContentCopy,
+                                        contentDescription = "نسخ",
+                                        tint = White.copy(alpha = .6f),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+
+                                val isSpeakingThis = speakingMessageId == line.id
+                                IconButton(
+                                    onClick = {
+                                        if (isSpeakingThis) {
+                                            tts.stop()
+                                            speakingMessageId = null
+                                        } else if (ttsReady) {
+                                            speakingMessageId = line.id
+                                            tts.speak(line.text, TextToSpeech.QUEUE_FLUSH, null, line.id)
+                                        } else {
+                                            Toast.makeText(context, "محرك الصوت غير جاهز", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        if (isSpeakingThis) Icons.Default.Stop else Icons.Default.VolumeUp,
+                                        contentDescription = "استماع",
+                                        tint = if (isSpeakingThis) Gold else White.copy(alpha = .6f),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+
+                                IconButton(
+                                    onClick = {
+                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_TEXT, line.text)
+                                        }
+                                        context.startActivity(Intent.createChooser(shareIntent, "مشاركة رد ZAID AI"))
+                                    },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Share,
+                                        contentDescription = "مشاركة",
+                                        tint = White.copy(alpha = .6f),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+
+                                if (isLastAi && !isLoading) {
+                                    IconButton(
+                                        onClick = { regenerateLast() },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Refresh,
+                                            contentDescription = "إعادة التوليد",
+                                            tint = Gold.copy(alpha = .85f),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
+
                 if (isLoading) {
                     item {
                         Row(
                             Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.Start
                         ) {
-                            Surface(
-                                color = Panel,
-                                shape = RoundedCornerShape(16.dp)
-                            ) {
+                            Surface(color = Panel, shape = RoundedCornerShape(16.dp)) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -222,97 +511,204 @@ fun ZaidAiApp() {
             }
 
             Spacer(Modifier.height(8.dp))
+
+            // Input Bar
             Row(
                 Modifier
                     .fillMaxWidth()
                     .background(Panel, RoundedCornerShape(18.dp))
-                    .padding(10.dp),
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                IconButton(
+                    onClick = {
+                        val speechIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar")
+                            putExtra(RecognizerIntent.EXTRA_PROMPT, "تحدث الآن...")
+                        }
+                        runCatching { voiceLauncher.launch(speechIntent) }.onFailure {
+                            Toast.makeText(context, "الإدخال الصوتي غير مدعوم على هذا الجهاز", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    modifier = Modifier.size(38.dp)
+                ) {
+                    Icon(Icons.Default.Mic, contentDescription = "إدخال صوتي", tint = Gold)
+                }
+
                 BasicTextField(
                     value = input,
                     onValueChange = { input = it },
                     modifier = Modifier
                         .weight(1f)
-                        .padding(8.dp),
+                        .padding(horizontal = 6.dp, vertical = 8.dp),
                     textStyle = TextStyle(color = White, fontSize = 15.sp),
                     cursorBrush = SolidColor(Gold),
+                    maxLines = 4,
                     decorationBox = { inner ->
-                        if (input.isEmpty()) Text("اكتب رسالتك هنا...", color = White.copy(alpha = .45f))
+                        if (input.isEmpty()) Text("اكتب رسالتك أو تحدث...", color = White.copy(alpha = .45f), fontSize = 14.sp)
                         inner()
                     }
                 )
+
                 Button(
                     enabled = !isLoading && input.isNotBlank(),
-                    onClick = {
-                        val question = input.trim()
-                        if (question.isEmpty() || isLoading) return@Button
-
-                        if (apiKey.isBlank() && provider == PROVIDER_GEMINI) {
-                            messages.add(ChatLine(question, true))
-                            messages.add(
-                                ChatLine(
-                                    "يرجى إضافة مفتاح API أولاً من زر (الإعدادات ⚙) في الأعلى لتفعيل الذكاء الاصطناعي.",
-                                    false
-                                )
-                            )
-                            input = ""
-                            showSettings = true
-                            return@Button
-                        }
-
-                        messages.add(ChatLine(question, true))
-                        input = ""
-                        isLoading = true
-
-                        val historySnapshot = messages.toList()
-                        scope.launch {
-                            val reply = requestAiReply(
-                                provider = provider,
-                                apiKey = apiKey.trim(),
-                                model = model.trim(),
-                                endpoint = endpoint.trim(),
-                                history = historySnapshot
-                            )
-                            messages.add(ChatLine(reply, false))
-                            isLoading = false
-                        }
-                    },
+                    onClick = { sendQuestion(input) },
                     colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Black),
-                    shape = RoundedCornerShape(12.dp)
-                ) { Text("إرسال", fontWeight = FontWeight.Bold) }
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.Send,
+                        contentDescription = "إرسال",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "يتم حفظ مفتاح API محلياً على جهازك فقط.",
-                color = White.copy(alpha = .4f),
-                fontSize = 10.sp
-            )
         }
 
+        // Settings Dialog
         if (showSettings) {
             SettingsDialog(
                 initialProvider = provider,
                 initialApiKey = apiKey,
                 initialModel = model,
                 initialEndpoint = endpoint,
+                initialSystemPrompt = systemPrompt,
                 onDismiss = { showSettings = false },
-                onSave = { newProvider, newKey, newModel, newEndpoint ->
+                onSave = { newProvider, newKey, newModel, newEndpoint, newPrompt ->
                     provider = newProvider
                     apiKey = newKey
                     model = newModel
                     endpoint = newEndpoint
+                    systemPrompt = newPrompt
                     prefs.edit()
                         .putString(KEY_PROVIDER, newProvider)
                         .putString(KEY_API_KEY, newKey)
                         .putString(KEY_MODEL, newModel)
                         .putString(KEY_ENDPOINT, newEndpoint)
+                        .putString(KEY_SYSTEM_PROMPT, newPrompt)
                         .apply()
                     showSettings = false
+                    Toast.makeText(context, "تم حفظ الإعدادات", Toast.LENGTH_SHORT).show()
                 }
             )
         }
+
+        // History Dialog
+        if (showHistory) {
+            HistoryDialog(
+                sessions = sessions,
+                currentSessionId = currentSession.id,
+                onSelect = { selected ->
+                    tts.stop()
+                    speakingMessageId = null
+                    currentSessionId = selected.id
+                    showHistory = false
+                },
+                onNewChat = {
+                    startNewSession()
+                    showHistory = false
+                },
+                onDelete = { target ->
+                    sessions.removeAll { it.id == target.id }
+                    if (sessions.isEmpty()) {
+                        sessions.add(ChatSession())
+                    }
+                    if (currentSessionId == target.id) {
+                        currentSessionId = sessions.first().id
+                    }
+                    persistSessions()
+                },
+                onDismiss = { showHistory = false }
+            )
+        }
     }
+}
+
+@Composable
+private fun HistoryDialog(
+    sessions: List<ChatSession>,
+    currentSessionId: String,
+    onSelect: (ChatSession) -> Unit,
+    onNewChat: () -> Unit,
+    onDelete: (ChatSession) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Panel,
+        titleContentColor = Gold,
+        textContentColor = White,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("سجل المحادثات", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                TextButton(onClick = onNewChat) {
+                    Text("+ محادثة جديدة", color = Gold, fontWeight = FontWeight.Bold)
+                }
+            }
+        },
+        text = {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 320.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(sessions, key = { it.id }) { session ->
+                    val isSelected = session.id == currentSessionId
+                    Surface(
+                        color = if (isSelected) Gold.copy(alpha = .18f) else CardDark,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(session) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    session.title,
+                                    color = if (isSelected) Gold else White,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    "${session.messages.size} رسائل",
+                                    color = White.copy(alpha = .55f),
+                                    fontSize = 11.sp
+                                )
+                            }
+                            IconButton(
+                                onClick = { onDelete(session) },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Delete,
+                                    contentDescription = "حذف",
+                                    tint = White.copy(alpha = .6f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("إغلاق", color = Gold)
+            }
+        }
+    )
 }
 
 @Composable
@@ -321,13 +717,15 @@ private fun SettingsDialog(
     initialApiKey: String,
     initialModel: String,
     initialEndpoint: String,
+    initialSystemPrompt: String,
     onDismiss: () -> Unit,
-    onSave: (String, String, String, String) -> Unit
+    onSave: (String, String, String, String, String) -> Unit
 ) {
     var selectedProvider by remember { mutableStateOf(initialProvider) }
     var keyInput by remember { mutableStateOf(initialApiKey) }
     var modelInput by remember { mutableStateOf(initialModel) }
     var endpointInput by remember { mutableStateOf(initialEndpoint) }
+    var promptInput by remember { mutableStateOf(initialSystemPrompt) }
     var showKey by remember { mutableStateOf(false) }
 
     AlertDialog(
@@ -335,9 +733,12 @@ private fun SettingsDialog(
         containerColor = Panel,
         titleContentColor = Gold,
         textContentColor = White,
-        title = { Text("إعدادات الذكاء الاصطناعي", fontWeight = FontWeight.Bold) },
+        title = { Text("إعدادات ZAID AI", fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Text("اختر المزود:", fontSize = 13.sp, color = White.copy(alpha = .8f))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
@@ -392,13 +793,15 @@ private fun SettingsDialog(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                } else {
-                    Text(
-                        "يمكنك الحصول على مفتاح Gemini مجاني من Google AI Studio: aistudio.google.com",
-                        fontSize = 11.sp,
-                        color = White.copy(alpha = .6f)
-                    )
                 }
+
+                OutlinedTextField(
+                    value = promptInput,
+                    onValueChange = { promptInput = it },
+                    label = { Text("تعليمات شخصية زايد (System Prompt)") },
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         },
         confirmButton = {
@@ -408,7 +811,8 @@ private fun SettingsDialog(
                         if (selectedProvider == PROVIDER_GEMINI) DEFAULT_GEMINI_MODEL else DEFAULT_OPENAI_MODEL
                     }
                     val cleanEndpoint = endpointInput.trim().ifEmpty { DEFAULT_OPENAI_ENDPOINT }
-                    onSave(selectedProvider, keyInput.trim(), cleanModel, cleanEndpoint)
+                    val cleanPrompt = promptInput.trim().ifEmpty { DEFAULT_SYSTEM_PROMPT }
+                    onSave(selectedProvider, keyInput.trim(), cleanModel, cleanEndpoint, cleanPrompt)
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Black)
             ) {
@@ -423,21 +827,81 @@ private fun SettingsDialog(
     )
 }
 
+private fun loadSessions(rawJson: String?): List<ChatSession> {
+    if (rawJson.isNullOrBlank()) return emptyList()
+    return runCatching {
+        val arr = JSONArray(rawJson)
+        buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val msgArr = obj.optJSONArray("messages") ?: JSONArray()
+                val msgs = buildList {
+                    for (j in 0 until msgArr.length()) {
+                        val m = msgArr.getJSONObject(j)
+                        add(
+                            ChatLine(
+                                id = m.optString("id", UUID.randomUUID().toString()),
+                                text = m.optString("text", ""),
+                                fromUser = m.optBoolean("fromUser", false)
+                            )
+                        )
+                    }
+                }
+                if (msgs.isNotEmpty()) {
+                    add(
+                        ChatSession(
+                            id = obj.optString("id", UUID.randomUUID().toString()),
+                            title = obj.optString("title", "محادثة"),
+                            messages = msgs,
+                            updatedAt = obj.optLong("updatedAt", System.currentTimeMillis())
+                        )
+                    )
+                }
+            }
+        }
+    }.getOrDefault(emptyList())
+}
+
+private fun saveSessionsJson(sessions: List<ChatSession>): String {
+    val arr = JSONArray()
+    sessions.take(30).forEach { session ->
+        val msgArr = JSONArray()
+        session.messages.takeLast(60).forEach { msg ->
+            msgArr.put(
+                JSONObject()
+                    .put("id", msg.id)
+                    .put("text", msg.text)
+                    .put("fromUser", msg.fromUser)
+            )
+        }
+        arr.put(
+            JSONObject()
+                .put("id", session.id)
+                .put("title", session.title)
+                .put("updatedAt", session.updatedAt)
+                .put("messages", msgArr)
+        )
+    }
+    return arr.toString()
+}
+
 private suspend fun requestAiReply(
     provider: String,
     apiKey: String,
     model: String,
     endpoint: String,
+    systemPrompt: String,
     history: List<ChatLine>
 ): String = withContext(Dispatchers.IO) {
     try {
         if (provider == PROVIDER_GEMINI) {
-            callGemini(apiKey, model.ifEmpty { DEFAULT_GEMINI_MODEL }, history)
+            callGemini(apiKey, model.ifEmpty { DEFAULT_GEMINI_MODEL }, systemPrompt, history)
         } else {
             callOpenAiCompatible(
                 apiKey = apiKey,
                 model = model.ifEmpty { DEFAULT_OPENAI_MODEL },
                 endpoint = endpoint.ifEmpty { DEFAULT_OPENAI_ENDPOINT },
+                systemPrompt = systemPrompt,
                 history = history
             )
         }
@@ -446,7 +910,12 @@ private suspend fun requestAiReply(
     }
 }
 
-private fun callGemini(apiKey: String, model: String, history: List<ChatLine>): String {
+private fun callGemini(
+    apiKey: String,
+    model: String,
+    systemPrompt: String,
+    history: List<ChatLine>
+): String {
     val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey")
     val conn = (url.openConnection() as HttpURLConnection).apply {
         requestMethod = "POST"
@@ -457,15 +926,14 @@ private fun callGemini(apiKey: String, model: String, history: List<ChatLine>): 
     }
 
     val contents = JSONArray()
-    // Keep last 12 messages for context
-    history.takeLast(12).forEach { line ->
+    history.takeLast(16).forEach { line ->
         val role = if (line.fromUser) "user" else "model"
         val parts = JSONArray().put(JSONObject().put("text", line.text))
         contents.put(JSONObject().put("role", role).put("parts", parts))
     }
 
     val body = JSONObject()
-        .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", SYSTEM_PROMPT))))
+        .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
         .put("contents", contents)
 
     OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body.toString()) }
@@ -495,6 +963,7 @@ private fun callOpenAiCompatible(
     apiKey: String,
     model: String,
     endpoint: String,
+    systemPrompt: String,
     history: List<ChatLine>
 ): String {
     val url = URL(endpoint)
@@ -510,8 +979,8 @@ private fun callOpenAiCompatible(
     }
 
     val messagesArray = JSONArray()
-        .put(JSONObject().put("role", "system").put("content", SYSTEM_PROMPT))
-    history.takeLast(12).forEach { line ->
+        .put(JSONObject().put("role", "system").put("content", systemPrompt))
+    history.takeLast(16).forEach { line ->
         messagesArray.put(
             JSONObject()
                 .put("role", if (line.fromUser) "user" else "assistant")
