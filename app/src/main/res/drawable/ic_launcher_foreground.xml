@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Subtle gold ring inside safe zone -->
+    <path
+        android:strokeColor="#D6AE55"
+        android:strokeWidth="2.5"
+        android:strokeAlpha="0.85"
+        android:fillColor="#00000000"
+        android:pathData="M54,24 A30,30 0 1,1 53.99,24 Z" />
+
+    <!-- Bold geometric Golden Z -->
+    <path
+        android:fillColor="#D6AE55"
+        android:pathData="M37,38 L71,38 L71,45 L47.5,63 L71,63 L71,70 L37,70 L37,63 L60.5,45 L37,45 Z" />
+
+    <!-- AI Sparkle star in top-right of Z -->
+    <path
+        android:fillColor="#F5E1A4"
+        android:pathData="M73,29 L74.6,33.4 L79,35 L74.6,36.6 L73,41 L71.4,36.6 L67,35 L71.4,33.4 Z" />
+</vector>
